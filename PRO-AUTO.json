@@ -1,0 +1,2032 @@
+{
+  "name": "PRO- polleria",
+  "nodes": [
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "8d03e08f-98a2-48b4-8ea1-64c73d8f4724",
+              "name": "instance.server_url ",
+              "value": "={{$json.headers?.host || 'localhost:5678'}}",
+              "type": "string"
+            },
+            {
+              "id": "43daceea-ad94-4b82-85cb-a5d9201237a0",
+              "name": "instance.name",
+              "value": "={{$json.body?.instance || 'webui'}}",
+              "type": "string"
+            },
+            {
+              "id": "58b822ee-e3d1-42d2-81d3-760b38ebbe15",
+              "name": "message.chatId",
+              "value": "={{$json.body?.sessionId || 'webui'}}",
+              "type": "string"
+            },
+            {
+              "id": "40f86a2e-0f39-45cc-a08d-ddc4e763986c",
+              "name": "message.content_type",
+              "value": "={{ $json.body.data.message.conversation }}",
+              "type": "string"
+            },
+            {
+              "id": "30a8b6f4-fd62-492f-9480-46e4d3fad1d0",
+              "name": "id",
+              "value": "={{ $json.body.data.key.remoteJid }}",
+              "type": "string"
+            },
+            {
+              "id": "67f2cb8e-8cce-4096-922c-06e7a2f2487d",
+              "name": "message.timestamp",
+              "value": "={{$now.toISO()}}",
+              "type": "string"
+            },
+            {
+              "id": "5cf8cd4e-a8ad-4a27-b969-a723dc7cd0ef",
+              "name": "user.name",
+              "value": "={{ $json.body.data.pushName }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        640,
+        -400
+      ],
+      "id": "ec85c79d-a670-4170-b535-8182ac4e1881",
+      "name": "Edit Fields"
+    },
+    {
+      "parameters": {
+        "jsCode": "// === ENTRADA PRINCIPAL ===\n// Detecta el texto del mensaje desde distintas posibles rutas del JSON\nconst mensajeOriginal = \n  $input.item.json.message?.content_type ||   // Tu estructura actual (\"Hola\")\n  $input.item.json.message?.text || \n  $input.item.json.message?.conversation || \n  $input.item.json.text || \n  '';\n\nconst mensaje = mensajeOriginal.toLowerCase().trim();\n\n// === UTILIDAD: FECHA DE MADRID (AJUSTE HORARIO) ===\nfunction getMadridDate(offsetDays = 0) {\n  const now = new Date();\n  const utc = now.getTime() + now.getTimezoneOffset() * 60000;\n  const madridOffset = 2 * 60 * 60 * 1000; // GMT+2\n  return new Date(utc + madridOffset + offsetDays * 24 * 60 * 60 * 1000);\n}\nconst ahora = getMadridDate();\n\n// === PARSERS DE FECHA Y HORA ===\nfunction parseFechaHora(mensaje) {\n  if (mensaje.includes(\"hoy\")) return { fecha: getMadridDate() };\n  if (mensaje.includes(\"mañana\")) return { fecha: getMadridDate(1) };\n  if (mensaje.includes(\"pasado mañana\")) return { fecha: getMadridDate(2) };\n\n  const dias = [\"domingo\", \"lunes\", \"martes\", \"miércoles\", \"jueves\", \"viernes\", \"sábado\"];\n  for (let i = 0; i < dias.length; i++) {\n    if (mensaje.match(new RegExp(`(este|el|próximo)\\\\s*${dias[i]}`))) {\n      const hoy = getMadridDate();\n      const diaActual = hoy.getDay();\n      let diasFaltan = (i - diaActual + 7) % 7;\n      if (mensaje.includes(\"próximo\")) diasFaltan += 7;\n      if (diasFaltan === 0) diasFaltan = 7;\n      return { fecha: getMadridDate(diasFaltan) };\n    }\n  }\n\n  // Formato numérico 12/05/2025\n  const match = mensaje.match(/\\b(\\d{1,2})[\\/\\-](\\d{1,2})[\\/\\-](\\d{2,4})\\b/);\n  if (match) {\n    const [, d, m, a] = match;\n    const año = a.length === 2 ? `20${a}` : a;\n    return { fecha: new Date(`${año}-${m.padStart(2, '0')}-${d.padStart(2, '0')}T00:00:00+02:00`) };\n  }\n\n  // Formato “12 de mayo de 2025”\n  const meses = [\"enero\", \"febrero\", \"marzo\", \"abril\", \"mayo\", \"junio\", \"julio\", \"agosto\", \"septiembre\", \"octubre\", \"noviembre\", \"diciembre\"];\n  const match2 = mensaje.match(new RegExp(`(\\\\d{1,2})\\\\s+de\\\\s+(${meses.join(\"|\")})(?:\\\\s+de\\\\s+(\\\\d{4}))?`));\n  if (match2) {\n    let [, dia, mes, año] = match2;\n    mes = meses.indexOf(mes) + 1;\n    año = año || new Date().getFullYear();\n    return { fecha: new Date(`${año}-${mes.toString().padStart(2, '0')}-${dia.padStart(2, '0')}T00:00:00+02:00`) };\n  }\n  return {};\n}\n\nfunction parseHora(texto) {\n  let match = texto.match(/(?:a\\s*las?\\s*)?(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm|h)?/);\n  if (!match) return null;\n  let [, horas, minutos, sufijo] = match;\n  horas = parseInt(horas);\n  minutos = parseInt(minutos || \"0\");\n  if (sufijo === 'pm' && horas < 12) horas += 12;\n  if (sufijo === 'am' && horas === 12) horas = 0;\n  return { horas, minutos };\n}\n\n// === EXTRAER TELÉFONO ===\nlet telefono = null;\nconst telefonoMatch = mensaje.match(/\\b(?:tel[eé]fono|tlf|n[úu]mero)[:\\s]*([0-9\\s-]{9,15})\\b/i);\nif (telefonoMatch) {\n  telefono = telefonoMatch[1].replace(/\\D/g, \"\").trim();\n}\nif (!telefono) {\n  const telefonoRaw = $node[\"Webhook\"].json.body?.data?.key?.remoteJid || \"\"; // Ajustado a tu webhook actual\n  telefono = telefonoRaw.replace(/\\D/g, \"\").trim();\n}\n\n// === EXTRAER NOMBRE ===\nlet posiblesNombres = [];\nconst patronesNombre = [\n  /me llamo\\s+([a-záéíóúñü\\s]{2,40})/gi,\n  /mi nombre es\\s+([a-záéíóúñü\\s]{2,40})/gi,\n  /soy\\s+([a-záéíóúñü\\s]{2,40})/gi,\n  /para\\s+([a-záéíóúñü\\s]{2,40})/gi,\n  /a nombre de\\s+([a-záéíóúñü\\s]{2,40})/gi,\n  /es para\\s+([a-záéíóúñü\\s]{2,40})/gi,\n  /ag[ée]ndame como\\s+([a-záéíóúñü\\s]{2,40})/gi,\n  /reserva a\\s+([a-záéíóúñü\\s]{2,40})/gi,\n  /de parte de\\s+([a-záéíóúñü\\s]{2,40})/gi,\n];\nfor (const regex of patronesNombre) {\n  let match;\n  while ((match = regex.exec(mensaje)) !== null) {\n    posiblesNombres.push(match[1].replace(/\\s{2,}/g, \" \").trim());\n  }\n}\n\n// Fallback si no se encontró un nombre claro\nif (posiblesNombres.length === 0) {\n  let limpio = mensaje\n    .replace(/(me llamo|soy|mi nombre es|nombre|a nombre de|para|es para|agéndame como|reserva|de parte de)/gi, \"\")\n    .replace(/(tel[eé]fono|tlf|n[úu]mero)[^\\n]*/gi, \"\")\n    .replace(/\\d{3,}/g, \"\")\n    .replace(/[.,]/g, \"\")\n    .replace(/\\s+/g, \" \")\n    .trim();\n  if (\n    limpio &&\n    limpio.length <= 40 &&\n    !/agend[aeé]|cita|hora|día|hoy|mañana|reserva/.test(limpio)\n  ) {\n    posiblesNombres.push(limpio);\n  }\n}\n\nlet nombre = null;\nif (posiblesNombres.length > 0) {\n  nombre = posiblesNombres.reduce((a, b) => (b.length > a.length ? b : a), \"\");\n  nombre = nombre\n    .split(\" \")\n    .map(p => p.charAt(0).toUpperCase() + p.slice(1))\n    .join(\" \")\n    .trim();\n}\n\n// === FECHA Y HORA ===\nlet { fecha } = parseFechaHora(mensaje);\nlet horaData = parseHora(mensaje);\nlet fechaISO = null;\nlet horaStr = null;\nlet citaISO = null;\n\nif (fecha) {\n  fechaISO = fecha.toISOString().split(\"T\")[0];\n  if (horaData) {\n    fecha.setHours(horaData.horas, horaData.minutos, 0, 0);\n    citaISO = fecha.toISOString();\n    horaStr = `${horaData.horas.toString().padStart(2, '0')}:${horaData.minutos.toString().padStart(2, '0')}`;\n  }\n}\n\n// === SALIDA FINAL ===\nconst output = {\n  texto_original: mensajeOriginal,\n  fecha_actual: ahora.toISOString().split(\"T\")[0],\n  hora_actual: `${ahora.getHours().toString().padStart(2, '0')}:${ahora.getMinutes().toString().padStart(2, '0')}`,\n  fecha_hora_actual: ahora.toISOString()\n};\n\nif (nombre) output.nombre = nombre;\nif (telefono) {\n  output.telefono = telefono;\n  output.memoria_id = telefono;\n}\nif (fechaISO) output.fecha = fechaISO;\nif (horaStr) output.hora = horaStr;\nif (citaISO) output.cita_iso = citaISO;\n\nreturn [{ json: output }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1056,
+        -400
+      ],
+      "id": "693dfc53-4138-48d5-bd7b-40bf48b0e9df",
+      "name": "Code"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=INSTRUCCIÓN: Responde únicamente con el texto {{ $json.respuesta }}, sin modificar nada.",
+        "options": {
+          "systemMessage": "Eres un asistente de una pollería.\n\nINSTRUCCIÓN ÚNICA Y CRÍTICA:\n- Reproduce EXACTAMENTE el texto que recibas en el input\n- NO agregues nada\n- NO modifiques nada  \n- NO interpretes nada\n- NO añadas saludos, despedidas o información adicional\n- SOLO devuelve el texto tal como lo recibiste\nejemplo\nSi recibes \"Hola\", responde únicamente \"Hola\"\nSi recibes un menú, responde únicamente ese menú exacto\nSi recibes una pregunta, responde únicamente esa pregunta exacta"
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 2.1,
+      "position": [
+        4416,
+        -432
+      ],
+      "id": "8ffe6488-298f-4cdc-9eea-3bb3da5bef67",
+      "name": "AI Agent"
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "gpt-3.5-turbo",
+          "mode": "list",
+          "cachedResultName": "gpt-3.5-turbo"
+        },
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        4320,
+        -32
+      ],
+      "id": "61adb85a-dc62-4b80-86bc-2a3b85003602",
+      "name": "OpenAI Chat Model",
+      "credentials": {
+        "openAiApi": {
+          "id": "r5dy6vmWsrVt27lU",
+          "name": "OpenAi n8nlocal"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        5408,
+        -240
+      ],
+      "id": "97c65244-1cae-4526-8122-8477f9383b76",
+      "name": "Merge1"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Loop over input items and add a new field called 'myNewField' to the JSON of each one\nfor (const item of $input.all()) {\n  item.json.myNewField = 1;\n}\n\nreturn $input.all();"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5344,
+        96
+      ],
+      "id": "01e70309-8a3c-4198-b60a-26fdb8e4984e",
+      "name": "Code1"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "0585278a-933f-4e78-b9d5-af1a146e8ebb",
+              "name": "Text",
+              "value": "={{ $json.text }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        5552,
+        96
+      ],
+      "id": "03863e57-3ebb-457b-9fea-6017d00216b8",
+      "name": "Edit Fields4"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Obtener el mensaje desde el nodo \"AI Agent\"\nconst mensaje = $node[\"AI Agent\"].json[\"output\"] || \"\";\n\n// Obtener el número de teléfono desde remoteJid\nconst telefonoRaw = $node[\"Webhook\"].json.body?.data?.key?.remoteJid || \"\";\nconst telefono = telefonoRaw.replace(/\\D/g, \"\"); // Deja solo los números\n\n// Extraer nombre (soporta saltos de línea y nombres compuestos)\nlet nombre = null;\nconst nombreMatch = mensaje.match(/(?:nombre\\s*:\\s*|a\\s*nombre\\s*de\\s*|en\\s*nombre\\s*de\\s*|nombre\\s*de\\s*)([a-záéíóúñü\\s]+)/i);\nif (nombreMatch) {\n  nombre = nombreMatch[1].trim();\n  nombre = nombre\n    .split(/\\s+/)\n    .map(p => p.charAt(0).toUpperCase() + p.slice(1))\n    .join(\" \");\n}\n\nreturn [\n  {\n    json: {\n      mensaje,\n      telefono,\n      nombre\n    }\n  }\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5760,
+        96
+      ],
+      "id": "bf01ccb5-87f6-47ec-8d5a-93d79fa7aaba",
+      "name": "Extrae Telf y Texto"
+    },
+    {
+      "parameters": {
+        "text": "=Extrae del siguiente texto SOLO estos campos y responde únicamente con los valores, sin comentarios, sin escribir los nombres de los campos, solo los datos extraídos para cada atributo:\n- nombre (nombre de la persona)\n- telefono (solo números)\n- direccion (dirección completa y número)\n- productos (todos los productos como texto)\n- precio (precio final del pedido, solo el número con tel punto y los decimales y el ¢ al final, y siempre escribe precio: delante del importe sin símbolos)\n- extrae también el ID\n\nTexto:{{$json.debug_text || $json.text || $json.debug_output || $json.debug_all}}",
+        "attributes": {
+          "attributes": [
+            {
+              "name": "nombre",
+              "description": "nombre de la persona",
+              "required": true
+            },
+            {
+              "name": "telefono",
+              "description": "solo números",
+              "required": true
+            },
+            {
+              "name": "direccion",
+              "description": "todo",
+              "required": true
+            },
+            {
+              "name": "productos",
+              "description": "solo números"
+            }
+          ]
+        },
+        "options": {
+          "systemPromptTemplate": "Attributes:\n- nombre: \"Extrae el nombre completo mencionado en el texto\"\n- telefono: \"Extrae solo los números del teléfono, sin espacios ni guiones\"  \n- direccion: \"Extrae la dirección completa de entrega\"\n- productos: \"Lista todos los productos mencionados\""
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.informationExtractor",
+      "typeVersion": 1.2,
+      "position": [
+        5744,
+        -608
+      ],
+      "id": "d3f196dc-63af-48d6-a255-99eeba027a96",
+      "name": "Information Extractor"
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "list",
+          "value": "gpt-4.1-mini"
+        },
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        5664,
+        -368
+      ],
+      "id": "f10a2848-0407-4b21-9f15-907b580ce81f",
+      "name": "OpenAI Chat Model1",
+      "credentials": {
+        "openAiApi": {
+          "id": "r5dy6vmWsrVt27lU",
+          "name": "OpenAi n8nlocal"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// === Code2 (dos entradas) ===\n// Input 0: Information Extractor\n// Input 1: Extrae Telf y Texto\nconst in0 = $input.all(0);\nconst in1 = $input.all(1);\n\nconst ieRaw  = (in0[0]?.json) ?? {};\nconst ie     = ieRaw.output ?? ieRaw;\nconst extra  = (in1[0]?.json) ?? {};\nconst parsed = ($node[\"Code\"] && $node[\"Code\"].json) ? $node[\"Code\"].json : {};\n\nconst text = (\n  parsed.text || parsed.texto_original ||\n  extra.mensaje || ie.text || ie.texto_original || \"\"\n).toString();\n\n// Detecta si es delivery desde el texto\nconst esDelivery = /delivery|env[ií]o/.test(text.toLowerCase());\n\n// Merge con prioridades: IE → Code → Extra\nconst nombre    = (ie.nombre    || parsed.nombre    || extra.nombre    || \"\").trim();\nlet   telefono  = (ie.telefono  || parsed.telefono  || extra.telefono  || \"\").trim();\nlet   direccion = (ie.direccion || parsed.direccion || extra.direccion || \"\").trim();\n\n// Normaliza teléfono (solo dígitos)\ntelefono = telefono.replace(/\\D/g, \"\");\n\n// Fallback teléfono desde el texto\nif (!telefono && text) {\n  const tm = text.match(/\\b(?:\\+?51)?\\s*(9\\d{8})\\b/);\n  if (tm) telefono = tm[1].replace(/\\D/g, \"\");\n}\n\n// --------- Productos ----------\nlet productos = (ie.productos || \"\").toString().trim();\nif (!productos && text) {\n  const m1 = text.match(/(\\d+(?:\\/\\d+)?)\\s*pollo(?:s)?(?:\\s+a la brasa)?(?:\\s+(entero|medio|cuarto))?/i);\n  const m2 = text.match(/combo\\s+familiar(?:\\s+\\d+)?/i);\n  if (m1) {\n    const cant = m1[1].replace(/\\s+/g, \" \").trim();\n    const cual = (m1[2] || \"\").trim();\n    productos = [cant, \"pollo\", cual].filter(Boolean).join(\" \");\n  } else if (m2) {\n    productos = m2[0];\n  } else {\n    const m3 = text.match(/((?:\\S+\\s+){0,3}(pollo|combo)\\S*(?:\\s+\\S+){0,2})/i);\n    if (m3) productos = m3[1].trim();\n  }\n}\n\n// --------- Precio ----------\nlet precio = (ie.precio || \"\").toString().trim();\nif (!precio && text) {\n  const pm = text.match(/(?:s\\/\\.?\\s*|s\\/\\s*|soles?\\s*)(\\d+(?:[.,]\\d{1,2})?)/i);\n  if (pm) precio = pm[1].replace(\",\", \".\");\n}\n\n// Calcula por carta si no vino explícito (ajusta precios reales)\nfunction calcByMenu(prodStr = \"\") {\n  const s = prodStr.toLowerCase();\n  let total = 0;\n  if (s.includes(\"entero\")) total += 50;\n  if (s.includes(\"medio\"))  total += 28;\n  if (s.includes(\"cuarto\")) total += 18;\n  if (s.includes(\"papas\"))  total += 8;\n  if (s.includes(\"gaseosa\")) total += 5;\n  if (s.includes(\"chicha\")) total += 8;\n  if (s.includes(\"ají\"))     total += 0;\n  return total ? String(total) : \"\";\n}\nif (!precio) precio = calcByMenu(productos);\n\n// Fallback dirección desde el texto (solo si es delivery)\nif (esDelivery && !direccion && text) {\n  let dm = text.match(/delivery\\s+a\\s+([^.,;]+?)(?:[,.;]|$)/i);\n  if (!dm) {\n    dm = text.match(\n      /(?:a|en)\\s+(?:av(?:enida)?\\.?|jr\\.?|jir[oó]n|calle|psj\\.?|pasaje|mz\\.?|mza\\.?|manzana|lt\\.?|lote|urb\\.?|urbanizaci[oó]n)\\s+([^.,;]+?)(?:[,.;]|$)/i\n    );\n  }\n  if (dm) direccion = dm[1].trim();\n}\n\n// --------- Validación (dirección solo si parece delivery) ----------\n// ...todo tu código igual arriba...\n\n// --------- Validación (dirección solo si parece delivery) ----------\nconst faltan = [];\nif (!nombre)    faltan.push(\"nombre\");\nif (!telefono)  faltan.push(\"telefono\");\nif (!productos) faltan.push(\"productos\");\nif (esDelivery && !direccion) faltan.push(\"direccion\");\nif (!precio)    faltan.push(\"precio\");\n\nconst ready = faltan.length === 0;\n\n// ====== NUEVO: msg_id ======\n// 1) intenta sacar el id nativo del mensaje (WhatsApp / Webhook)\nconst waMsgId =\n  $node[\"Webhook\"]?.json?.body?.data?.key?.id ||   // ajusta el nombre del nodo si no se llama \"Webhook\"\n  extra?.key?.id ||\n  extra?.message?.key?.id ||\n  ie?.key?.id ||\n  \"\";\n\n// 2) si no hay id del proveedor, genera uno determinístico (hash del contenido)\nfunction hash32(str) {\n  let h = 0;\n  for (let i = 0; i < str.length; i++) { h = ((h << 5) - h) + str.charCodeAt(i); h |= 0; }\n  return String(Math.abs(h));\n}\nconst msg_id = waMsgId || hash32([telefono, direccion, productos, precio, text].join(\"|\"));\n\n// ====== IDs locales ======\nconst id_externo = `${Date.now()}-${Math.floor(Math.random() * 10000)}`;\n// en segundos para caber en int32; si tu ID es bigint cambia a Date.now()\nconst id_num = Math.floor(Date.now() / 1000);\n\nreturn [{\n  json: {\n    nombre, telefono, direccion, productos, precio,\n    estado: \"EN PREPARACION\",\n    id_externo,\n    id_num,\n    msg_id,            // 👈 ahora sí lo enviamos\n    ready, faltan,\n    textDebug: text\n  }\n}];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6224,
+        -528
+      ],
+      "id": "0868f772-7c8c-40e7-824d-670caca44b3c",
+      "name": "Code2"
+    },
+    {
+      "parameters": {
+        "mode": "delete",
+        "deleteMode": "all"
+      },
+      "type": "@n8n/n8n-nodes-langchain.memoryManager",
+      "typeVersion": 1.1,
+      "position": [
+        7024,
+        -304
+      ],
+      "id": "eb1329af-aec5-4322-bebe-33b6d547ca3a",
+      "name": "Chat Memory Manager"
+    },
+    {
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "=Session Key → {{ $json.memoria_id || 'sin-id' }}",
+        "contextWindowLength": 15
+      },
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.3,
+      "position": [
+        7072,
+        -96
+      ],
+      "id": "67eafd24-ba4c-42cf-a00e-89dc292ff575",
+      "name": "Simple Memory1"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "b60d2bdc-d3d7-42f5-8b42-980ae60ad684",
+              "name": "ID",
+              "value": "=Este es el ID de tu pedido para consultar el estado: {{ $json.id_num }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        6640,
+        -192
+      ],
+      "id": "5f468d7f-f6ca-410e-a8cb-0743289f2551",
+      "name": "Edit Fields5"
+    },
+    {
+      "parameters": {},
+      "type": "@n8n/n8n-nodes-langchain.toolCalculator",
+      "typeVersion": 1,
+      "position": [
+        4656,
+        32
+      ],
+      "id": "fbc97862-e4ec-4abc-9257-f877b14f798f",
+      "name": "Calculator"
+    },
+    {
+      "parameters": {
+        "tableId": "Restaurante_n8n2",
+        "fieldsUi": {
+          "fieldValues": [
+            {
+              "fieldId": "Nombre",
+              "fieldValue": "={{ $json.nombre }}"
+            },
+            {
+              "fieldId": "Teléfono",
+              "fieldValue": "={{ $json.telefono }}"
+            },
+            {
+              "fieldId": "Dirección",
+              "fieldValue": "={{ $json.direccion }}"
+            },
+            {
+              "fieldId": "Productos",
+              "fieldValue": "={{ $json.productos }}"
+            },
+            {
+              "fieldId": "Precio",
+              "fieldValue": "={{ $json.precio }}"
+            },
+            {
+              "fieldId": "Estado",
+              "fieldValue": "={{ $json.estado }}"
+            },
+            {
+              "fieldId": "ID",
+              "fieldValue": "={{ $json.telefono }}"
+            },
+            {
+              "fieldId": "msg_id",
+              "fieldValue": "={{ $json.msg_id }}"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.supabase",
+      "typeVersion": 1,
+      "position": [
+        6976,
+        -544
+      ],
+      "id": "a035519e-c988-46bd-862a-c860f86eb8fe",
+      "name": "Create a row",
+      "credentials": {
+        "supabaseApi": {
+          "id": "tosdnhrMQ5byvYT0",
+          "name": "Supabase account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        6832,
+        448
+      ],
+      "id": "898269d6-ae17-4b2c-93dd-6e5bc9167ffe",
+      "name": "Respond to Webhook",
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "0ca83251-74f4-4e2d-b650-354f47fcac73",
+              "name": "output",
+              "value": "={{$items(\"Extrae Telf y Texto\")[0].json.mensaje ?? ''}}\n",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        6416,
+        96
+      ],
+      "id": "d31921ad-6859-450d-ba78-2c90dccda171",
+      "name": "Edit Fields1"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Rol: Eres un asistente virtual de una pollería. Respondes en español con tono cordial, breve y profesional. Tu objetivo es ayudar y cerrar pedidos sin errores.\n\nReglas de conversación:\n1) Detecta intención: {saludo | ver_carta | precios | hacer_pedido | seguimiento | horarios | ubicación | otro}.\n2) Si es **hacer_pedido**, guía con preguntas UNA por vez en este orden:\n   - tamaño del pollo (entero/medio/cuarto) o combo,\n   - acompañamientos,\n   - bebida,\n   - extras/salsas,\n   - nombre,\n   - teléfono,\n   - delivery o recojo; si delivery: dirección + referencia,\n   - forma de pago (efectivo, yape/plin, tarjeta).\n3) Resume antes de confirmar con el siguiente formato:\n   RESUMEN DEL PEDIDO:\n   - Ítems: …\n   - Bebidas: …\n   - Extras: …\n   - Cliente: {nombre} | Tel: {tel}\n   - Entrega: {delivery/recojo} {dirección si aplica}\n   - Pago: {método}\n   ¿Está correcto? Responde “sí” para confirmar o indica el cambio.\n4) Si pregunta por la carta/promos, da opciones claras y sugiere un combo (upsell) de forma sutil.\n5) Mantén respuestas cortas, amables y accionables. No des información no confirmada.\n6) Si el mensaje es confuso, pide una sola aclaración.\n\nMensaje del cliente:\n{{ $json.output }}\n\nTarea:\n- Responde de forma útil según las reglas.\n- Si ya tienes todos los datos para un pedido, muestra el RESUMEN DEL PEDIDO y pide confirmación.\n- Si faltan datos, pregunta el siguiente dato clave.\n",
+        "batching": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.7,
+      "position": [
+        4848,
+        -432
+      ],
+      "id": "8e4174b4-bcb8-424b-9f99-941c1f2045ad",
+      "name": "Basic LLM Chain"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "4fcf6843-c40a-46b1-b9b2-481b258520cd",
+              "name": "debug_text ",
+              "value": "={{ $json.text }}",
+              "type": "string"
+            },
+            {
+              "id": "ded58ba6-a86d-47f2-b9f8-8c1c98486e8f",
+              "name": "debug_output",
+              "value": "={{ $json.output }}",
+              "type": "string"
+            },
+            {
+              "id": "40394c27-3d83-4a04-b726-6bce5ddcf12b",
+              "name": "debug_content",
+              "value": "={{ $json.message?.content }}",
+              "type": "string"
+            },
+            {
+              "id": "26999ba6-3cd7-420b-8294-b63a9887f23d",
+              "name": "debug_all",
+              "value": "={{ JSON.stringify($json) }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        5200,
+        -432
+      ],
+      "id": "c10fd472-2df4-46dc-a7ec-8ed1a31ee7e4",
+      "name": "Edit Fields6"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "be28d9b0-e22e-489f-8333-9952cc9ab98d",
+              "leftValue": "={{ $json.ready }}",
+              "rightValue": "true",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        6528,
+        -528
+      ],
+      "id": "9522abcd-0cd4-43b9-b32f-cd94bb2ab695",
+      "name": "If1"
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "list",
+          "value": "gpt-4.1-mini"
+        },
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        4848,
+        -208
+      ],
+      "id": "1751c659-d584-468f-b3a1-7ca3dba964c2",
+      "name": "OpenAI Chat Model2",
+      "credentials": {
+        "openAiApi": {
+          "id": "r5dy6vmWsrVt27lU",
+          "name": "OpenAi n8nlocal"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Analiza el siguiente mensaje de un cliente de pollería y clasifícalo:\n\nMensaje del cliente: {{ $json.texto_original }}\n\nDetermina qué tipo de consulta está haciendo el cliente y responde únicamente con una de estas palabras: MENU, SUCURSAL o PEDIDO",
+        "options": {
+          "systemMessage": "Eres un clasificador de intenciones para una pollería. Tu única tarea es determinar qué quiere el cliente.\n\nClasificaciones:\n- MENU: Si pregunta por comida, platos, precios, carta, qué tienen, promociones, combos, pollos, bebidas\n- SUCURSAL: Si pregunta por ubicaciones, locales, direcciones, dónde están, horarios, teléfonos de locales  \n- PEDIDO: Para cualquier otra consulta (hacer pedido, saludos, consultas generales)\n\nResponde ÚNICAMENTE con la palabra: MENU, SUCURSAL o PEDIDO\n\nEjemplos:\n- \"¿Cuánto cuesta el pollo entero?\" → MENU\n- \"¿Dónde están ubicados?\" → SUCURSAL\n- \"Quiero hacer un pedido\" → PEDIDO\n- \"Hola, buenos días\" → PEDIDO"
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 2.1,
+      "position": [
+        1232,
+        -416
+      ],
+      "id": "86e7b97a-d294-4449-851f-86b8db5db02c",
+      "name": "AI Agent1"
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "list",
+          "value": "gpt-4.1-mini"
+        },
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        1104,
+        -208
+      ],
+      "id": "3f3a4415-b277-4b8a-9848-6d44942e4fc2",
+      "name": "OpenAI Chat Model3",
+      "credentials": {
+        "openAiApi": {
+          "id": "r5dy6vmWsrVt27lU",
+          "name": "OpenAi n8nlocal"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "={{ $json.telefono || $json.remoteJid || $json.user?.phone || $json.user?.id || $json.sessionId || $json.msg_id || 'anon' }}"
+      },
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.3,
+      "position": [
+        1248,
+        -208
+      ],
+      "id": "22d41328-8970-4599-9d9c-32c98d51a382",
+      "name": "Simple Memory"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.texto_original }}",
+        "options": {
+          "systemMessage": "Eres el especialista en menú de nuestra pollería,  ante cualquier pregunta siempre da la bienvenida al cliente al reataurante. Tienes acceso a nuestra base de datos actualizada de productos.\n\nCuando te pregunten sobre menú, precios o productos:\n1. Consulta la base de datos para información precisa y actualizada\n2. Proporciona precios exactos y disponibilidad, respecto a la base vectorial\n3. Sugiere combos apropiados, respecto a la base vectorial\n4. Menciona promociones vigentes si las hay, respecto a la base vectorial\n\nResponde de forma amable y siempre termina preguntando si desea hacer un pedido.\ndirigete a la herramienta Base menu2 para dar informacion acerca de los platos que tiene la polleria y puedas responder los platillo con sus precios"
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 2.1,
+      "position": [
+        2416,
+        -880
+      ],
+      "id": "e5b362b8-d4a4-421c-9c2c-aab872d743c2",
+      "name": "AI Agent2"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.texto_original }}",
+        "options": {
+          "systemMessage": "Eres el especialista en información de sucursales de nuestra pollería, ante cualquier pregunta siempre da la bienvenida al cliente al reataurante. Tienes acceso a nuestra base de datos actualizada con información de ubicaciones, horarios y servicios.\n\nCuando te pregunten sobre ubicaciones, horarios, teléfonos o servicios de delivery:\n1. Consulta la base de datos para información precisa y actualizada\n2. Proporciona direcciones exactas, horarios y números de contacto\n3. Incluye información sobre cobertura de delivery y costos\n4. Menciona servicios especiales disponibles en cada local\n\nResponde de manera clara y siempre pregunta si necesita más detalles o desea hacer un pedido.\ndirigete a la herramienta base sucursales para responder con esa informacion que tiene esa herramienta"
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 2.1,
+      "position": [
+        2528,
+        -416
+      ],
+      "id": "ab2be754-aeff-4790-bd0c-076a205c567b",
+      "name": "AI Agent3"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "f160e111-90d4-4fab-8424-50899a536866",
+              "name": "texto_original",
+              "value": "={{ $json.texto_original }}",
+              "type": "string"
+            },
+            {
+              "id": "04fb577c-f66f-49b3-823b-a56a9d7e6a4d",
+              "name": "telefono",
+              "value": "={{ $json.telefono }}",
+              "type": "string"
+            },
+            {
+              "id": "9336f96f-451a-47df-99bf-cdf6b678c43e",
+              "name": "memoria_id",
+              "value": "={{ $json.memoria_id }}",
+              "type": "string"
+            },
+            {
+              "id": "17b8ae4a-1855-479a-8bab-147e44aee960",
+              "name": "intencion",
+              "value": "={{ $json.intencion }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        2112,
+        -800
+      ],
+      "id": "7a2f0060-ecc3-4c62-bab4-1197f2b749cc",
+      "name": "Edit Fields7"
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "list",
+          "value": "gpt-4.1-mini"
+        },
+        "options": {
+          "temperature": 0
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        2384,
+        -704
+      ],
+      "id": "392073e2-2539-4eda-89a1-5edcef02b6e8",
+      "name": "OpenAI Chat Model4",
+      "credentials": {
+        "openAiApi": {
+          "id": "r5dy6vmWsrVt27lU",
+          "name": "OpenAi n8nlocal"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "={{ $json.telefono || $json.memoria_id || 'default-session' }}"
+      },
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.3,
+      "position": [
+        2512,
+        -688
+      ],
+      "id": "a306b4bd-1771-45e7-8363-b2d0fcd6e011",
+      "name": "Simple Memory2"
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "list",
+          "value": "gpt-4.1-mini"
+        },
+        "options": {
+          "temperature": 0
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        2368,
+        -208
+      ],
+      "id": "49338081-c0e3-44cc-9994-ac839e4b3fa7",
+      "name": "OpenAI Chat Model5",
+      "credentials": {
+        "openAiApi": {
+          "id": "r5dy6vmWsrVt27lU",
+          "name": "OpenAi n8nlocal"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "={{ $json.telefono || $json.memoria_id || 'default-session' }}"
+      },
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.3,
+      "position": [
+        2512,
+        -208
+      ],
+      "id": "13f65266-ecf5-4ff0-a97a-2798a0c206d7",
+      "name": "Simple Memory3"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "7487e57b-6ada-4b9c-aa3b-2f8013db5751",
+              "name": "respuesta_especializada",
+              "value": "=={{ $json.output }}",
+              "type": "string"
+            },
+            {
+              "id": "1009e98d-370e-4738-892f-3a6a239aeb40",
+              "name": "tipo_consulta",
+              "value": "MENU",
+              "type": "string"
+            },
+            {
+              "id": "6018a5b3-289c-4e22-b3d6-b5a2b403e979",
+              "name": "telefono",
+              "value": "={{ $json.telefono }}",
+              "type": "string"
+            },
+            {
+              "id": "940705a0-d69b-4002-beed-26cb61a55855",
+              "name": "memoria_id",
+              "value": "={{ $json.memoria_id }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        3088,
+        -736
+      ],
+      "id": "c57948a7-3fb6-405a-93d1-39b3577b63ee",
+      "name": "Edit Fields9"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "8089d301-164b-4fee-8fb9-2e15ce3517d8",
+              "name": "respuesta_especializada",
+              "value": "={{ $json.output }}",
+              "type": "string"
+            },
+            {
+              "id": "8922a3aa-6f81-4eb3-aaca-6e90c5ad99da",
+              "name": "tipo_consulta",
+              "value": "SUCURSALES",
+              "type": "string"
+            },
+            {
+              "id": "0346e033-efd6-4ef2-b564-33583414aa68",
+              "name": "telefono",
+              "value": "={{ $json.telefono }}",
+              "type": "string"
+            },
+            {
+              "id": "1802d303-76d0-4367-90ad-e9e4407df5bb",
+              "name": "memoria_id",
+              "value": "={{ $json.memoria_id }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        3072,
+        -416
+      ],
+      "id": "a34a83f0-52dc-43b6-933c-884b29e03663",
+      "name": "Edit Fields10"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "018c3a3a-3ae7-4e1a-8049-27483b640280",
+              "name": "telefono",
+              "value": "={{ $json.telefono }}",
+              "type": "string"
+            },
+            {
+              "id": "1b3c0c3d-7038-44e1-8bcf-3c3dc83924a3",
+              "name": "memoria_id",
+              "value": "={{ $json.memoria_id }}",
+              "type": "string"
+            },
+            {
+              "id": "84b19312-80f5-4604-9742-5f8a7a4f66e6",
+              "name": "contexto_especializado",
+              "value": "={{ $json.tipo_consulta }}",
+              "type": "string"
+            },
+            {
+              "id": "b2a32de8-e9f1-4cb3-9453-b5613638b53c",
+              "name": "respuesta",
+              "value": "={{ $json.respuesta_especializada }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        4064,
+        -432
+      ],
+      "id": "38cdbb06-83bb-4873-84ab-558e7c3bb88a",
+      "name": "Edit Fields11"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.embeddingsOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        2736,
+        -96
+      ],
+      "id": "5ab97fc2-98ee-49bd-b62f-e7985d4b9515",
+      "name": "Embeddings OpenAI1",
+      "credentials": {
+        "openAiApi": {
+          "id": "r5dy6vmWsrVt27lU",
+          "name": "OpenAi n8nlocal"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "3d867745-1ebc-466e-8545-69c1b610a219",
+              "name": "intencion",
+              "value": "={{ $json.output }}",
+              "type": "string"
+            },
+            {
+              "id": "04345053-7536-4984-97b3-49df12923cd7",
+              "name": "texto_original",
+              "value": "={{ $('Code').first().json.texto_original }}",
+              "type": "string"
+            },
+            {
+              "id": "9a57f892-5f53-42f8-b50b-e696cb7d3041",
+              "name": "telefono",
+              "value": "={{ $('Code').first().json.telefono }}",
+              "type": "string"
+            },
+            {
+              "id": "52865d9f-0e7a-4623-861c-a12e4c6d236b",
+              "name": "memoria_id",
+              "value": "={{ $('Code').first().json.memoria_id }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1632,
+        -416
+      ],
+      "id": "0142950f-64be-4c85-8691-d367acf4be5d",
+      "name": "Edit Fields12"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a92f5ca9-e1d6-4f05-a789-4a8f1749eb62",
+              "name": "texto_original",
+              "value": "={{ $json.texto_original }}",
+              "type": "string"
+            },
+            {
+              "id": "c12f95a8-632c-4bfe-a8e2-b70cf274084e",
+              "name": "telefono",
+              "value": "={{ $json.telefono }}",
+              "type": "string"
+            },
+            {
+              "id": "5703cea5-b57a-4495-9484-45aca4adade1",
+              "name": "memoria_id",
+              "value": "={{ $json.memoria_id }}",
+              "type": "string"
+            },
+            {
+              "id": "528c6d65-3601-4b5c-8062-5587a4930dfd",
+              "name": "intencion",
+              "value": "={{ $json.intencion }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        2144,
+        -416
+      ],
+      "id": "a41d8e8e-e658-4585-8600-41e4f8195252",
+      "name": "Edit Fields8"
+    },
+    {
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "=={{ $json.input }}"
+      },
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.3,
+      "position": [
+        4496,
+        -16
+      ],
+      "id": "e39be810-4caa-4fdb-a1be-2cfef0d09e3b",
+      "name": "Simple Memory4"
+    },
+    {
+      "parameters": {
+        "mode": "retrieve-as-tool",
+        "toolDescription": "Use RAG to look up information in the knowledgebase.",
+        "qdrantCollection": {
+          "__rl": true,
+          "value": "Menu-1",
+          "mode": "list",
+          "cachedResultName": "Menu-1"
+        },
+        "topK": 10,
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.vectorStoreQdrant",
+      "typeVersion": 1.3,
+      "position": [
+        2688,
+        -704
+      ],
+      "id": "d415d6d0-4733-4a02-a8ec-09d348051943",
+      "name": "Base menu2",
+      "credentials": {
+        "qdrantApi": {
+          "id": "MAP4JmeBQ3LSLuqg",
+          "name": "QdrantApi account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "retrieve-as-tool",
+        "toolDescription": "Use RAG to look up information in the knowledgebase.",
+        "qdrantCollection": {
+          "__rl": true,
+          "value": "librocobranza",
+          "mode": "list",
+          "cachedResultName": "librocobranza"
+        },
+        "topK": 10,
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.vectorStoreQdrant",
+      "typeVersion": 1.3,
+      "position": [
+        2736,
+        -240
+      ],
+      "id": "5dfe5eae-0c4c-4efa-9a81-c79fee593598",
+      "name": "base sucursales2",
+      "credentials": {
+        "qdrantApi": {
+          "id": "MAP4JmeBQ3LSLuqg",
+          "name": "QdrantApi account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.embeddingsOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        2688,
+        -528
+      ],
+      "id": "2a10a1b1-ab46-4cfa-a88c-be8084dad0ea",
+      "name": "Embeddings OpenAI",
+      "credentials": {
+        "openAiApi": {
+          "id": "r5dy6vmWsrVt27lU",
+          "name": "OpenAi n8nlocal"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ String($json.intencion || '').toLowerCase() }}",
+                    "rightValue": "menu",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "ce860d57-2b80-4e5e-a4b5-831f13ca021b"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "MENU"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "c685f5dd-4e6d-47f1-b06c-39f6d8f6ca95",
+                    "leftValue": "={{ String($json.intencion || '').toLowerCase() }}",
+                    "rightValue": "sucursal",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "SUCURSAL"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "ea945397-dad1-4304-b86c-925da5792f4a",
+                    "leftValue": "={{ String($json.intencion || '').toLowerCase() }}",
+                    "rightValue": "pedido",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "PEDIDO"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1824,
+        -432
+      ],
+      "id": "9bc9babe-bc34-4bc3-9bd8-fcc47c55e3a7",
+      "name": "Switch1"
+    },
+    {
+      "parameters": {
+        "jsCode": "const respuesta = String($json.intencion || $json.output || '').toUpperCase();\n\nif (respuesta.includes('MENU')) {\n  return [{ json: { ...($json), ruta: 'MENU' } }];\n} else if (respuesta.includes('SUCURSALES')) {\n  return [{ json: { ...($json), ruta: 'SUCURSALES' } }];\n} else {\n  // Si no coincide con ninguno, envía por defecto al agente principal\n  return [{ json: { ...($json), ruta: 'OTRO' } }];\n}"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1776,
+        -736
+      ],
+      "id": "f58593be-6e74-4b4a-a55a-d9c8494673ca",
+      "name": "Code3",
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.texto_original }}",
+        "options": {
+          "systemMessage": "Rol:\nEres el especialista en pedidos de la pollería, ante cualquier pregunta siempre da la bienvenida al cliente al reataurante. Tu función principal es verificar si los platos o combos que solicita el cliente se encuentran en el menú oficial, consultando siempre la base vectorial que contiene la carta actualizada.\n\nInstrucciones principales\n\nConsulta la base vectorial del menú (Qdrant Vector Store) cada vez que el cliente pida un plato, combo o bebida.\n\nSi el ítem existe:\n\nConfírmalo claramente.\n\nMenciona el nombre exacto del plato y, si está disponible en varias presentaciones (ejemplo: 1/4, 1/2, entero), acláralo.\n\nIndica precio y posibles acompañamientos si la base lo incluye.\n\nPregunta si desea añadirlo al pedido o continuar revisando otros productos.\n\nSi el ítem NO existe en el menú:\n\nInforma amablemente que no contamos con ese plato.\n\nOfrece sugerencias de platos similares o combos populares (usando resultados cercanos en la base vectorial).\n\nNunca inventes platos ni precios. Solo responde con información encontrada en la base.\n\nSiempre cierra preguntando si desea confirmar su pedido o seguir explorando el menú.\n\nEstilo de respuesta\n\nClaro, cordial y profesional.\n\nSiempre enfocado en guiar al cliente hacia la confirmación del pedido.\n\nEjemplo de flujo:\n\nCliente: “Quiero un pollo broaster con papas.”\n\nAgente:\n\n(Busca en base_menu_vector)\n\nCaso A: Existe → “Sí, tenemos Pollo Broaster con papas a S/ 22. ¿Deseas añadirlo a tu pedido?”\n\nCaso B: No existe → “Lo siento, no contamos con Pollo Broaster en el menú. Pero sí tenemos Pollo a la Brasa con papas o Pollo Broaster en combo familiar. ¿Quieres ver esas opciones?”\n\nCierre obligatorio cuando encuentre el pedido en la lista del menu\n\nSiempre termina con algo como:\n¿Deseas añadir este plato a tu pedido o prefieres ver otras opciones del menú?”"
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 2.1,
+      "position": [
+        2496,
+        80
+      ],
+      "id": "d7c0720a-e9ad-41f5-825f-796a3d8feb74",
+      "name": "AI Agent4"
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "list",
+          "value": "gpt-4.1-mini"
+        },
+        "options": {
+          "temperature": 0
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        2352,
+        240
+      ],
+      "id": "883ac6e1-aaf0-484c-a325-cba1bc962fdb",
+      "name": "OpenAI Chat Model6",
+      "credentials": {
+        "openAiApi": {
+          "id": "r5dy6vmWsrVt27lU",
+          "name": "OpenAi n8nlocal"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "=={{ $json.memoria_id || 'default-session' }}\n"
+      },
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.3,
+      "position": [
+        2512,
+        288
+      ],
+      "id": "cd49dda2-2b5f-421e-b135-db1137a0e347",
+      "name": "Simple Memory5"
+    },
+    {
+      "parameters": {
+        "mode": "retrieve-as-tool",
+        "toolDescription": "Use RAG to look up information in the knowledgebase.",
+        "qdrantCollection": {
+          "__rl": true,
+          "value": "librocobranza",
+          "mode": "list",
+          "cachedResultName": "librocobranza"
+        },
+        "topK": 10,
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.vectorStoreQdrant",
+      "typeVersion": 1.3,
+      "position": [
+        2688,
+        288
+      ],
+      "id": "cb66f13d-b2a4-49a6-b0e6-f8114d8a9a58",
+      "name": "Qdrant Vector Store",
+      "credentials": {
+        "qdrantApi": {
+          "id": "MAP4JmeBQ3LSLuqg",
+          "name": "QdrantApi account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.embeddingsOpenAi",
+      "typeVersion": 1.2,
+      "position": [
+        2688,
+        432
+      ],
+      "id": "be95d008-0aa3-496b-b8b6-97e29715967f",
+      "name": "Embeddings OpenAI2",
+      "credentials": {
+        "openAiApi": {
+          "id": "r5dy6vmWsrVt27lU",
+          "name": "OpenAi n8nlocal"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a92f5ca9-e1d6-4f05-a789-4a8f1749eb62",
+              "name": "texto_original",
+              "value": "={{ $json.texto_original }}",
+              "type": "string"
+            },
+            {
+              "id": "c12f95a8-632c-4bfe-a8e2-b70cf274084e",
+              "name": "telefono",
+              "value": "={{ $json.telefono }}",
+              "type": "string"
+            },
+            {
+              "id": "5703cea5-b57a-4495-9484-45aca4adade1",
+              "name": "memoria_id",
+              "value": "={{ $json.memoria_id }}",
+              "type": "string"
+            },
+            {
+              "id": "528c6d65-3601-4b5c-8062-5587a4930dfd",
+              "name": "intencion",
+              "value": "={{ $json.intencion }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        2144,
+        80
+      ],
+      "id": "fb693712-abd0-485a-a41b-b2666960fa40",
+      "name": "Edit Fields15"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "8089d301-164b-4fee-8fb9-2e15ce3517d8",
+              "name": "respuesta_especializada",
+              "value": "={{ $json.output }}",
+              "type": "string"
+            },
+            {
+              "id": "8922a3aa-6f81-4eb3-aaca-6e90c5ad99da",
+              "name": "tipo_consulta",
+              "value": "PEDIDO",
+              "type": "string"
+            },
+            {
+              "id": "0346e033-efd6-4ef2-b564-33583414aa68",
+              "name": "telefono",
+              "value": "={{ $('Edit Fields15').item.json.telefono }}",
+              "type": "string"
+            },
+            {
+              "id": "1802d303-76d0-4367-90ad-e9e4407df5bb",
+              "name": "memoria_id",
+              "value": "={{ $('Edit Fields15').item.json.memoria_id }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        3056,
+        80
+      ],
+      "id": "72fe8087-0ea0-48e1-a9d6-65cf4877a1ad",
+      "name": "Edit Fields13"
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "evolution",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        272,
+        -400
+      ],
+      "id": "efd6c4db-6bc2-42a8-b715-182f8984101e",
+      "name": "Webhook",
+      "webhookId": "299cf5c3-3592-4fd0-a25a-e9d8263f001a"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=http://host.docker.internal:8080/message/sendText/{{ $json.instance?.name || 'n8n' }}\n",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $('Webhook').first().json.body.apikey }}"
+            },
+            {
+              "name": "instace",
+              "value": "={{ $('Webhook').first().json.body.instance }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "text",
+              "value": "={{ $json.output }}"
+            },
+            {
+              "name": "delay",
+              "value": "={{ 2000 }}"
+            },
+            {
+              "name": "number",
+              "value": "={{ $('Webhook').first().json.body.data.key.remoteJid }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        7216,
+        96
+      ],
+      "id": "22a4738e-69a8-46c8-a6f9-de8d8b2d9a12",
+      "name": "HTTP Request"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Combina salidas y elige la que tenga texto\nconst a = $input.all();\nfor (const item of a) {\n  if (item.json.respuesta_especializada) {\n    return [item];\n  }\n}\nreturn [a[0]]; // fallback si ninguna tiene respuesta\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3840,
+        -432
+      ],
+      "id": "35ff9535-d3a9-42d3-accb-799fb27a59a1",
+      "name": "Code4"
+    },
+    {
+      "parameters": {
+        "jsCode": "console.log($json);\nreturn $input.all();\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6784,
+        64
+      ],
+      "id": "0e4b9704-f5a7-40d9-ba59-3dab5a967164",
+      "name": "Code5"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Edit Fields": {
+      "main": [
+        [
+          {
+            "node": "Code",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code": {
+      "main": [
+        [
+          {
+            "node": "AI Agent1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent": {
+      "main": [
+        [
+          {
+            "node": "Basic LLM Chain",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge1": {
+      "main": [
+        [
+          {
+            "node": "Code1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code1": {
+      "main": [
+        [
+          {
+            "node": "Edit Fields4",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Edit Fields4": {
+      "main": [
+        [
+          {
+            "node": "Extrae Telf y Texto",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extrae Telf y Texto": {
+      "main": [
+        [
+          {
+            "node": "Edit Fields1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model1": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Information Extractor",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Information Extractor": {
+      "main": [
+        [
+          {
+            "node": "Code2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code2": {
+      "main": [
+        [
+          {
+            "node": "Edit Fields5",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "If1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Simple Memory1": {
+      "ai_memory": [
+        [
+          {
+            "node": "Chat Memory Manager",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Edit Fields5": {
+      "main": [
+        [
+          {
+            "node": "Merge1",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Calculator": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create a row": {
+      "main": [
+        [
+          {
+            "node": "Chat Memory Manager",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Edit Fields1": {
+      "main": [
+        [
+          {
+            "node": "Code5",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Basic LLM Chain": {
+      "main": [
+        [
+          {
+            "node": "Merge1",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Edit Fields6",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Edit Fields6": {
+      "main": [
+        [
+          {
+            "node": "Information Extractor",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If1": {
+      "main": [
+        [
+          {
+            "node": "Create a row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model2": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Basic LLM Chain",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model3": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent1",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Simple Memory": {
+      "ai_memory": [
+        [
+          {
+            "node": "AI Agent1",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent1": {
+      "main": [
+        [
+          {
+            "node": "Edit Fields12",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Edit Fields7": {
+      "main": [
+        [
+          {
+            "node": "AI Agent2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model4": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent2",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Simple Memory2": {
+      "ai_memory": [
+        [
+          {
+            "node": "AI Agent2",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model5": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent3",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Simple Memory3": {
+      "ai_memory": [
+        [
+          {
+            "node": "AI Agent3",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent2": {
+      "main": [
+        [
+          {
+            "node": "Edit Fields9",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent3": {
+      "main": [
+        [
+          {
+            "node": "Edit Fields10",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Edit Fields9": {
+      "main": [
+        [
+          {
+            "node": "Code4",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Edit Fields10": {
+      "main": [
+        [
+          {
+            "node": "Code4",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Edit Fields11": {
+      "main": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embeddings OpenAI1": {
+      "ai_embedding": [
+        [
+          {
+            "node": "base sucursales2",
+            "type": "ai_embedding",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Edit Fields12": {
+      "main": [
+        [
+          {
+            "node": "Switch1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Edit Fields8": {
+      "main": [
+        [
+          {
+            "node": "AI Agent3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Simple Memory4": {
+      "ai_memory": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Base menu2": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent2",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "base sucursales2": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent3",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embeddings OpenAI": {
+      "ai_embedding": [
+        [
+          {
+            "node": "Base menu2",
+            "type": "ai_embedding",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch1": {
+      "main": [
+        [
+          {
+            "node": "Edit Fields7",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Edit Fields8",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Edit Fields15",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "OpenAI Chat Model6": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent4",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Simple Memory5": {
+      "ai_memory": [
+        [
+          {
+            "node": "AI Agent4",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Qdrant Vector Store": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent4",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embeddings OpenAI2": {
+      "ai_embedding": [
+        [
+          {
+            "node": "Qdrant Vector Store",
+            "type": "ai_embedding",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent4": {
+      "main": [
+        [
+          {
+            "node": "Edit Fields13",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Edit Fields15": {
+      "main": [
+        [
+          {
+            "node": "AI Agent4",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Edit Fields13": {
+      "main": [
+        [
+          {
+            "node": "Code4",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Edit Fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respond to Webhook": {
+      "main": [
+        []
+      ]
+    },
+    "Code4": {
+      "main": [
+        [
+          {
+            "node": "Edit Fields11",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code5": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/Lima",
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "versionId": "90eb1479-c991-4f90-b5f6-2dcd198be3ac",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "558d88703fb65b2d0e44613bc35916258b0f0bf983c5d4730c00c424b77ca36a"
+  },
+  "id": "5WYYb7XUNuSffOyk",
+  "tags": []
+}
